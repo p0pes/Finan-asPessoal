@@ -679,7 +679,24 @@ export function DashboardApp({
                   syncNotice.kind === 'blocked' ? 'text-[#710002]' : 'text-[#8C6D58]'
                 }`}
               />
-              <span>{syncNotice.message}</span>
+              <span>
+                {syncNotice.message.includes('meu.pluggy.ai') ? (
+                  <>
+                    {syncNotice.message.split('meu.pluggy.ai')[0]}
+                    <a
+                      href="https://meu.pluggy.ai"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold underline text-[#710002] hover:text-[#590002]"
+                    >
+                      meu.pluggy.ai
+                    </a>
+                    {syncNotice.message.split('meu.pluggy.ai').slice(1).join('meu.pluggy.ai')}
+                  </>
+                ) : (
+                  syncNotice.message
+                )}
+              </span>
             </div>
             <button
               type="button"
