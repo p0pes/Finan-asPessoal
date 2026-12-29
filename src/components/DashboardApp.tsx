@@ -684,7 +684,7 @@ export function DashboardApp({
                   <>
                     {syncNotice.message.split('meu.pluggy.ai')[0]}
                     <a
-                      href="https://meu.pluggy.ai"
+                      href="https://passport.pluggy.ai/connections"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="font-semibold underline text-[#710002] hover:text-[#590002]"
