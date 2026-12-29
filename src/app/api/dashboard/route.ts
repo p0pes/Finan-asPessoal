@@ -8,8 +8,8 @@ import {
 } from '@/lib/db';
 import { buildDashboardPayload } from '@/lib/finance-engine';
 import {
-  BANK_SYNC_INTERVAL_MS,
   fetchPluggySnapshot,
+  MANUAL_READ_COOLDOWN_MS,
   type RawPluggySnapshot,
 } from '@/lib/pluggy';
 import { getAuthenticatedContext } from '@/lib/supabase/server';
@@ -28,130 +28,24 @@ function deriveFallbackName(email?: string | null, fullName?: unknown): string {
   return 'Usuário';
 }
 
-function formatRemainingPt(ms: number): string {
-  const totalMinutes = Math.max(1, Math.ceil(ms / 60_000));
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  if (hours > 0 && minutes > 0) return `${hours}h ${minutes}min`;
-  if (hours > 0) return `${hours}h`;
-  return `${minutes}min`;
+function formatAgePt(iso: string | null, nowMs: number): string {
+  if (!iso) return 'sem data';
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return 'sem data';
+  const diffMin = Math.max(0, Math.floor((nowMs - ts) / 60_000));
+  if (diffMin < 1) return 'agora';
+  if (diffMin < 60) return `há ${diffMin}min`;
+  const hours = Math.floor(diffMin / 60);
+  if (hours < 24) return `há ${hours}h`;
+  const days = Math.floor(hours / 24);
+  return `há ${days}d`;
 }
 
-function formatHourPt(iso: string): string {
-  try {
-    return new Date(iso).toLocaleTimeString('pt-BR', {
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone: 'America/Sao_Paulo',
-    });
-  } catch {
-    return '';
-  }
-}
-
-function buildSyncNoticeFromSnapshot(
-  snapshot: RawPluggySnapshot,
-  nowMs = Date.now()
-): SyncNotice {
-  const banks = snapshot.banks ?? [];
-  if (banks.length === 0) {
-    return {
-      kind: 'info',
-      message: 'Nenhum banco conectado ainda. Configure suas chaves da Pluggy.',
-      nextBankSyncAt: null,
-      remainingMs: 0,
-      triggeredBanks: [],
-    };
-  }
-
-  const triggeredBanks = banks
-    .filter((b) => b.syncAttempt?.status === 'triggered')
-    .map((b) => b.bankLabel);
-
-  const rejectedBanks = banks.filter((b) => b.syncAttempt?.status === 'rejected');
-  const cooldownBanks = banks.filter((b) => b.syncAttempt?.status === 'cooldown');
-
-  // Calcula o próximo horário mais cedo em que algum banco poderá atualizar novamente
-  const nextCandidates = banks
-    .map((b) => {
-      if (b.syncAttempt?.nextAllowedAt) {
-        return new Date(b.syncAttempt.nextAllowedAt).getTime();
-      }
-      if (b.lastUpdatedAt) {
-        return new Date(b.lastUpdatedAt).getTime() + BANK_SYNC_INTERVAL_MS;
-      }
-      return NaN;
-    })
-    .filter((ts) => Number.isFinite(ts) && ts > nowMs);
-
-  const earliestNextMs = nextCandidates.length > 0 ? Math.min(...nextCandidates) : null;
-  const remainingMs = earliestNextMs ? Math.max(0, earliestNextMs - nowMs) : 0;
-  const nextBankSyncAt = earliestNextMs ? new Date(earliestNextMs).toISOString() : null;
-
-  if (triggeredBanks.length > 0) {
-    const suffix =
-      rejectedBanks.length > 0
-        ? ` (${rejectedBanks.map((b) => b.bankLabel).join(', ')} não liberaram atualização agora.)`
-        : '';
-    return {
-      kind: 'updated',
-      message: `Nova coleta solicitada para: ${triggeredBanks.join(', ')}.${suffix}`,
-      nextBankSyncAt,
-      remainingMs,
-      triggeredBanks,
-    };
-  }
-
-  if (rejectedBanks.length > 0) {
-    const firstErr = rejectedBanks[0].syncAttempt;
-    const statusLabel = firstErr?.httpStatus ? `HTTP ${firstErr.httpStatus}` : '';
-    const detail = firstErr?.errorMessage ? `: ${firstErr.errorMessage}` : '';
-    const isFrequency = firstErr?.httpStatus === 409 || firstErr?.httpStatus === 429;
-    const isForbidden =
-      firstErr?.httpStatus === 401 ||
-      firstErr?.httpStatus === 403 ||
-      firstErr?.httpStatus === 400;
-
-    let msg: string;
-    if (isFrequency) {
-      msg = `A Pluggy bloqueou nova coleta por limite de frequência (${statusLabel}). Tente novamente${
-        remainingMs > 0 && nextBankSyncAt
-          ? ` daqui a ${formatRemainingPt(remainingMs)} (às ${formatHourPt(nextBankSyncAt)}).`
-          : ' mais tarde.'
-      }`;
-    } else if (isForbidden) {
-      msg = `A Pluggy não permitiu atualização automática via API (${statusLabel}${detail}). No plano gratuito (Meu Pluggy), atualize manualmente no portal meu.pluggy.ai ou aguarde o ciclo diário.`;
-    } else {
-      msg = `Não foi possível solicitar nova coleta nos bancos (${statusLabel || 'erro'}${detail}). Dados lidos do último registro disponível.`;
-    }
-
-    return {
-      kind: isFrequency ? 'cooldown' : 'blocked',
-      message: msg,
-      nextBankSyncAt,
-      remainingMs,
-      triggeredBanks: [],
-      blockedReason: `${statusLabel}${detail}`.trim() || null,
-    };
-  }
-
-  if (cooldownBanks.length > 0 && remainingMs > 0 && nextBankSyncAt) {
-    return {
-      kind: 'cooldown',
-      message: `Os bancos já foram atualizados recentemente. Nova coleta automática liberada daqui a ${formatRemainingPt(remainingMs)} (às ${formatHourPt(nextBankSyncAt)}).`,
-      nextBankSyncAt,
-      remainingMs,
-      triggeredBanks: [],
-    };
-  }
-
-  return {
-    kind: 'info',
-    message: 'Dados recarregados do último registro disponível na Pluggy.',
-    nextBankSyncAt,
-    remainingMs,
-    triggeredBanks: [],
-  };
+function buildBankAgesSummary(snapshot: RawPluggySnapshot, nowMs: number): string {
+  if (!snapshot.banks.length) return '';
+  return snapshot.banks
+    .map((b) => `${b.bankLabel} (${formatAgePt(b.lastUpdatedAt, nowMs)})`)
+    .join(', ');
 }
 
 export async function GET(req: NextRequest) {
@@ -162,6 +56,7 @@ export async function GET(req: NextRequest) {
 
   const { supabase, user } = auth;
   const fallbackName = deriveFallbackName(user.email, user.user_metadata?.full_name);
+  const nowMs = Date.now();
 
   try {
     const forceRefresh = req.nextUrl.searchParams.get('refresh') === '1';
@@ -177,19 +72,48 @@ export async function GET(req: NextRequest) {
         snapshot: { banks: [] },
         cdi,
         settings,
-        syncedAt: new Date().toISOString(),
+        syncedAt: new Date(nowMs).toISOString(),
         fromCache: false,
       });
       return NextResponse.json({
         ...payload,
-        syncNotice: buildSyncNoticeFromSnapshot({ banks: [] }),
+        syncNotice: {
+          kind: 'info',
+          message: 'Nenhum banco conectado ainda. Configure suas chaves da Pluggy.',
+          nextBankSyncAt: null,
+          remainingMs: 0,
+          triggeredBanks: [],
+        } satisfies SyncNotice,
       });
     }
 
-    const isFresh =
-      cached &&
-      !forceRefresh &&
-      Date.now() - new Date(cached.syncedAt).getTime() < CACHE_TTL_MS;
+    const cacheAgeMs = cached ? nowMs - new Date(cached.syncedAt).getTime() : Infinity;
+
+    // Cooldown curto (60s) para evitar cliques repetidos no botão "Sincronizado"
+    if (forceRefresh && cached && cacheAgeMs < MANUAL_READ_COOLDOWN_MS) {
+      const remainingMs = Math.max(0, MANUAL_READ_COOLDOWN_MS - cacheAgeMs);
+      const remainingSec = Math.max(1, Math.ceil(remainingMs / 1000));
+      const payload = buildDashboardPayload({
+        snapshot: cached.payload.snapshot,
+        cdi: cached.payload.cdi,
+        settings,
+        syncedAt: cached.syncedAt,
+        fromCache: true,
+      });
+      const summary = buildBankAgesSummary(cached.payload.snapshot, nowMs);
+      return NextResponse.json({
+        ...payload,
+        syncNotice: {
+          kind: 'cooldown',
+          message: `Leitura feita há poucos segundos. Você pode consultar a Pluggy novamente em ${remainingSec}s. Última coleta dos bancos: ${summary}.`,
+          nextBankSyncAt: new Date(nowMs + remainingMs).toISOString(),
+          remainingMs,
+          triggeredBanks: [],
+        } satisfies SyncNotice,
+      });
+    }
+
+    const isFresh = cached && !forceRefresh && cacheAgeMs < CACHE_TTL_MS;
 
     if (isFresh && cached) {
       const payload = buildDashboardPayload({
@@ -199,39 +123,20 @@ export async function GET(req: NextRequest) {
         syncedAt: cached.syncedAt,
         fromCache: true,
       });
-      const nextCandidates = cached.payload.snapshot.banks
-        .map((b) =>
-          b.lastUpdatedAt
-            ? new Date(b.lastUpdatedAt).getTime() + BANK_SYNC_INTERVAL_MS
-            : NaN
-        )
-        .filter((ts) => Number.isFinite(ts) && ts > Date.now());
-      const earliestNextMs =
-        nextCandidates.length > 0 ? Math.min(...nextCandidates) : null;
-      const remainingMs = earliestNextMs
-        ? Math.max(0, earliestNextMs - Date.now())
-        : 0;
-      const nextBankSyncAt = earliestNextMs
-        ? new Date(earliestNextMs).toISOString()
-        : null;
-
       return NextResponse.json({
         ...payload,
         syncNotice: {
-          kind: 'cooldown',
-          message:
-            remainingMs > 0 && nextBankSyncAt
-              ? `Dados carregados do cache. Próxima coleta automática nos bancos daqui a ${formatRemainingPt(remainingMs)} (às ${formatHourPt(nextBankSyncAt)}).`
-              : 'Dados carregados do cache recente.',
-          nextBankSyncAt,
-          remainingMs,
+          kind: 'info',
+          message: `Dados carregados do cache. Última coleta dos bancos: ${buildBankAgesSummary(cached.payload.snapshot, nowMs)}.`,
+          nextBankSyncAt: null,
+          remainingMs: 0,
           triggeredBanks: [],
         } satisfies SyncNotice,
       });
     }
 
     const [snapshot, cdi] = await Promise.all([
-      fetchPluggySnapshot(credentials, { triggerBankSyncIfStale: true }),
+      fetchPluggySnapshot(credentials),
       fetchCdiRate(),
     ]);
 
@@ -249,9 +154,16 @@ export async function GET(req: NextRequest) {
       fromCache: false,
     });
 
+    const summary = buildBankAgesSummary(snapshot, Date.now());
     return NextResponse.json({
       ...payload,
-      syncNotice: buildSyncNoticeFromSnapshot(snapshot),
+      syncNotice: {
+        kind: 'updated',
+        message: `Dados atualizados da Pluggy! Última coleta nos bancos: ${summary}. No plano gratuito Meu Pluggy, a coleta no banco acontece 1x/dia ou manualmente em meu.pluggy.ai.`,
+        nextBankSyncAt: new Date(Date.now() + MANUAL_READ_COOLDOWN_MS).toISOString(),
+        remainingMs: MANUAL_READ_COOLDOWN_MS,
+        triggeredBanks: snapshot.banks.map((b) => b.bankLabel),
+      } satisfies SyncNotice,
     });
   } catch (err) {
     const cached = await getCachedRawSync<CachedBundle>(supabase, user.id).catch(

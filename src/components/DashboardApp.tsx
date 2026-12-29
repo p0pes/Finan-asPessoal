@@ -200,13 +200,13 @@ export function DashboardApp({
     }
   }, [data, selectedVaultId]);
 
-  // Auto-sync a cada 4h caso a aba fique aberta (alinhado ao limite seguro de 6x/dia do Open Finance)
+  // Releitura automática a cada 30 min caso a aba fique aberta (para refletir o ciclo diário do Meu Pluggy)
   useEffect(() => {
     if (!pluggyStatus.configured) return;
-    const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
+    const THIRTY_MIN_MS = 30 * 60 * 1000;
     const timer = window.setInterval(() => {
-      void refreshDashboard(true);
-    }, FOUR_HOURS_MS);
+      void refreshDashboard(false);
+    }, THIRTY_MIN_MS);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pluggyStatus.configured]);
@@ -642,8 +642,8 @@ export function DashboardApp({
                 {formatSyncTimestamp(data.syncedAt)}
                 <InfoTooltip
                   align="right"
-                  title="Sincronização Open Finance (a cada 4h)"
-                  text="O app dispara automaticamente uma nova coleta nos seus bancos sempre que a última leitura tiver mais de 4 horas (até 6x/dia, para maximizar atualizações sem estourar a cota mensal de 240 consultas do Open Finance)."
+                  title="Sincronização Open Finance (Meu Pluggy)"
+                  text="O app lê automaticamente o último registro da Pluggy a cada 15 min. No plano gratuito Meu Pluggy, a coleta direta no banco acontece 1x/dia ou clicando em atualizar no portal meu.pluggy.ai (a API não permite forçar essa coleta)."
                 />
               </span>
             )}
@@ -2660,11 +2660,10 @@ export function DashboardApp({
 
               <div className="rounded-lg border border-[#E6DDD4] bg-[#FDF9F3] p-4">
                 <div className="font-semibold text-[#710002] mb-1">
-                  🔄 Atualização dos Bancos (a cada 4h)
+                  🔄 Atualização dos Bancos
                 </div>
                 <p className="text-[#5C4E48]">
-                  O app solicita automaticamente uma nova coleta aos seus bancos a cada <strong>4 horas</strong> (até 6x/dia, respeitando a cota mensal do Open Finance). Clique em{' '}
-                  <strong>Sincronizado</strong> no canto superior direito sempre que quiser verificar se já há dados novos.
+                  No plano gratuito <strong>Meu Pluggy</strong>, os bancos atualizam automaticamente <strong>1x por dia</strong> (ou manualmente no portal <code>meu.pluggy.ai</code>). Depois disso, clique em <strong>Sincronizado</strong> aqui para puxar os dados novos na hora.
                 </p>
               </div>
             </div>
