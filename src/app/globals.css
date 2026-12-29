@@ -1,0 +1,59 @@
+@import "tailwindcss";
+
+:root {
+  --palette-taupe: #a4968f;
+  --palette-mist: #cbc2c3;
+  --palette-sand: #cfb09c;
+  --palette-cream: #f1e3d2;
+  --palette-wine: #710002;
+
+  --bg-canvas: #efe2d1;
+  --bg-sidebar: #faf4ec;
+  --bg-card: #faf5ee;
+  --bg-track: #ece2d7;
+  --border-card: #d8ceca;
+  --border-soft: #e6ddd4;
+
+  --ink-primary: #261b1a;
+  --ink-secondary: #6d5f58;
+  --ink-muted: #8a7b73;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-editorial {
+  font-family: var(--font-serif), Georgia, Cambria, "Times New Roman", Times, serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Scrollbar discreta no tom da paleta */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #efe2d1;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbc2c3;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a4968f;
+}
