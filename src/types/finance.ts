@@ -186,9 +186,19 @@ export interface UserAccountInfo {
   email: string;
 }
 
+export interface SyncNotice {
+  kind: 'updated' | 'cooldown' | 'blocked' | 'info';
+  message: string;
+  nextBankSyncAt: string | null;
+  remainingMs: number;
+  triggeredBanks: string[];
+  blockedReason?: string | null;
+}
+
 export interface DashboardPayload {
   syncedAt: string;
   fromCache: boolean;
+  syncNotice?: SyncNotice;
   checkingTotal: number;
   checkingMonthlyDelta: number;
   checkingAccounts: BankAccountSummary[];

@@ -43,6 +43,7 @@ import type {
   CreditCardSummary,
   DashboardPayload,
   PluggyCredentialsStatus,
+  SyncNotice,
   UserAccountInfo,
   VaultInstitutionKey,
 } from '@/types/finance';
@@ -110,6 +111,7 @@ export function DashboardApp({
   const [error, setError] = useState<string | null>(initialError ?? null);
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [isSyncing, setIsSyncing] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<SyncNotice | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
 
@@ -227,6 +229,9 @@ export function DashboardApp({
       }
       const payload = json as DashboardPayload;
       setData(payload);
+      if (forcePluggyRefresh && payload.syncNotice) {
+        setSyncNotice(payload.syncNotice);
+      }
       if (!selectedMonthKey && payload.futureInvoices[0]) {
         setSelectedMonthKey(payload.futureInvoices[0].monthKey);
       }
@@ -654,6 +659,35 @@ export function DashboardApp({
               className="underline font-medium cursor-pointer"
             >
               Tentar novamente
+            </button>
+          </div>
+        )}
+
+        {syncNotice && (
+          <div
+            className={`mt-5 rounded-[10px] border px-4 py-3 text-[13px] flex items-start justify-between gap-3 ${
+              syncNotice.kind === 'updated'
+                ? 'border-[#CFB09C] bg-[#FAF5EE] text-[#261B1A]'
+                : syncNotice.kind === 'blocked'
+                  ? 'border-[#710002]/35 bg-[#710002]/5 text-[#710002]'
+                  : 'border-[#D8CECA] bg-[#FAF5EE] text-[#4A3E3A]'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <RefreshCw
+                className={`h-4 w-4 shrink-0 mt-0.5 ${
+                  syncNotice.kind === 'blocked' ? 'text-[#710002]' : 'text-[#8C6D58]'
+                }`}
+              />
+              <span>{syncNotice.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSyncNotice(null)}
+              className="rounded p-0.5 hover:bg-[#EFE4D6] cursor-pointer shrink-0"
+              aria-label="Fechar aviso"
+            >
+              <X className="h-4 w-4" />
             </button>
           </div>
         )}

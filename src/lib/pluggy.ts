@@ -81,6 +81,12 @@ export interface RawPluggyBankBundle {
   status: string;
   executionStatus: string;
   lastUpdatedAt: string | null;
+  syncAttempt?: {
+    status: 'triggered' | 'cooldown' | 'rejected' | 'not_stale' | 'updating' | 'skipped';
+    httpStatus?: number;
+    errorMessage?: string;
+    nextAllowedAt?: string | null;
+  };
   accounts: RawPluggyAccount[];
   billsByAccount: Record<string, RawPluggyBill[]>;
   transactionsByAccount: Record<string, RawPluggyTransaction[]>;
@@ -146,7 +152,12 @@ async function fetchAllTransactionsV2(
 async function pluggyPatchItem(
   itemId: string,
   apiKey: string
-): Promise<{ triggered: boolean; status?: string }> {
+): Promise<{
+  triggered: boolean;
+  status?: string;
+  httpStatus: number;
+  errorMessage?: string;
+}> {
   try {
     const res = await fetch(`${API_BASE}/items/${itemId}`, {
       method: 'PATCH',
@@ -158,13 +169,30 @@ async function pluggyPatchItem(
       cache: 'no-store',
     });
     if (!res.ok) {
-      // 409 (BEFORE_ALLOWED_FREQUENCY), 429 (rate limit), 403/400 (plano sem permissão) -> ignora sem quebrar
-      return { triggered: false };
+      let errorMessage = '';
+      try {
+        const errJson = (await res.json()) as {
+          message?: string;
+          codeDescription?: string;
+        };
+        errorMessage = errJson.message || errJson.codeDescription || '';
+      } catch {
+        errorMessage = await res.text().catch(() => '');
+      }
+      return {
+        triggered: false,
+        httpStatus: res.status,
+        errorMessage: errorMessage.slice(0, 180),
+      };
     }
     const data = (await res.json()) as { status?: string };
-    return { triggered: true, status: data.status };
-  } catch {
-    return { triggered: false };
+    return { triggered: true, status: data.status, httpStatus: res.status };
+  } catch (err) {
+    return {
+      triggered: false,
+      httpStatus: 0,
+      errorMessage: err instanceof Error ? err.message : 'Erro de rede',
+    };
   }
 }
 
@@ -256,20 +284,47 @@ export async function fetchPluggySnapshot(
         lastUpdatedAt: null,
       }));
 
-      // Dispara atualização ativa no banco se já passou do intervalo seguro de 4h
-      if (shouldTriggerSync && item.status !== 'UPDATING') {
-        const lastUpdateMs = item.lastUpdatedAt
-          ? new Date(item.lastUpdatedAt).getTime()
-          : 0;
-        const isStale =
-          !lastUpdateMs ||
-          Number.isNaN(lastUpdateMs) ||
-          Date.now() - lastUpdateMs >= BANK_SYNC_INTERVAL_MS;
+      let syncAttempt: RawPluggyBankBundle['syncAttempt'] = { status: 'skipped' };
 
-        if (isStale) {
-          const patched = await pluggyPatchItem(itemId, apiKey);
-          if (patched.triggered) {
-            item = await waitForItemFinishUpdating(itemId, apiKey);
+      // Dispara atualização ativa no banco se já passou do intervalo seguro de 4h
+      if (shouldTriggerSync) {
+        if (item.status === 'UPDATING') {
+          syncAttempt = { status: 'updating' };
+        } else {
+          const lastUpdateMs = item.lastUpdatedAt
+            ? new Date(item.lastUpdatedAt).getTime()
+            : 0;
+          const elapsedMs =
+            lastUpdateMs && !Number.isNaN(lastUpdateMs)
+              ? Date.now() - lastUpdateMs
+              : Infinity;
+          const isStale = elapsedMs >= BANK_SYNC_INTERVAL_MS;
+
+          if (!isStale) {
+            syncAttempt = {
+              status: 'cooldown',
+              nextAllowedAt: new Date(lastUpdateMs + BANK_SYNC_INTERVAL_MS).toISOString(),
+            };
+          } else {
+            const patched = await pluggyPatchItem(itemId, apiKey);
+            if (patched.triggered) {
+              syncAttempt = {
+                status: 'triggered',
+                httpStatus: patched.httpStatus,
+                nextAllowedAt: new Date(Date.now() + BANK_SYNC_INTERVAL_MS).toISOString(),
+              };
+              item = await waitForItemFinishUpdating(itemId, apiKey);
+            } else {
+              syncAttempt = {
+                status: 'rejected',
+                httpStatus: patched.httpStatus,
+                errorMessage: patched.errorMessage,
+                nextAllowedAt:
+                  lastUpdateMs && !Number.isNaN(lastUpdateMs)
+                    ? new Date(lastUpdateMs + BANK_SYNC_INTERVAL_MS).toISOString()
+                    : null,
+              };
+            }
           }
         }
       }
@@ -314,6 +369,7 @@ export async function fetchPluggySnapshot(
         status: item.status ?? 'UPDATED',
         executionStatus: item.executionStatus ?? 'SUCCESS',
         lastUpdatedAt: item.lastUpdatedAt ?? null,
+        syncAttempt,
         accounts,
         billsByAccount,
         transactionsByAccount,
