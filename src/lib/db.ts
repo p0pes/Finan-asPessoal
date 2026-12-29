@@ -200,6 +200,18 @@ export interface SavePluggyCredentialsInput {
   itemNubank?: string | null;
 }
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeCredentialValue(value: string): string {
+  let cleaned = value.trim();
+  // Remove prefixo tipo PLUGGY_CLIENT_ID=... caso a pessoa cole a linha inteira do .env
+  cleaned = cleaned.replace(/^[A-Z0-9_]+\s*=\s*/i, '');
+  // Remove aspas simples ou duplas nas pontas
+  cleaned = cleaned.replace(/^["']|["']$/g, '').trim();
+  return cleaned;
+}
+
 export async function saveUserPluggyCredentials(
   supabase: SupabaseClient,
   userId: string,
@@ -209,34 +221,52 @@ export async function saveUserPluggyCredentials(
 
   const nextClientId =
     typeof input.clientId === 'string' && input.clientId.trim()
-      ? input.clientId.trim()
+      ? normalizeCredentialValue(input.clientId)
       : existing?.clientId ?? '';
 
   const nextClientSecret =
     typeof input.clientSecret === 'string' && input.clientSecret.trim()
-      ? input.clientSecret.trim()
+      ? normalizeCredentialValue(input.clientSecret)
       : existing?.clientSecret ?? '';
 
   if (!nextClientId || !nextClientSecret) {
     throw new Error('Informe o Client ID e o Client Secret da Pluggy.');
   }
 
+  if (!UUID_REGEX.test(nextClientId)) {
+    throw new Error(
+      'O Client ID da Pluggy deve estar no formato UUID (ex.: 12345678-1234-1234-1234-123456789abc). Verifique se você não inverteu Client ID com Client Secret ou se o navegador preencheu seu e-mail automaticamente.'
+    );
+  }
+
   const resolveBankItem = (
+    label: string,
     incoming: string | null | undefined,
     current: string | null | undefined
   ): string | null => {
     if (incoming === undefined) return current ?? null;
     if (incoming === null) return null;
-    const trimmed = incoming.trim();
-    return trimmed ? trimmed : null;
+    const cleaned = normalizeCredentialValue(incoming);
+    if (!cleaned) return null;
+    if (!UUID_REGEX.test(cleaned)) {
+      throw new Error(
+        `O Item ID do ${label} deve estar no formato UUID (36 caracteres com hífens).`
+      );
+    }
+    return cleaned;
   };
 
-  const nextBradesco = resolveBankItem(input.itemBradesco, existing?.itemBradesco);
+  const nextBradesco = resolveBankItem(
+    'Bradesco',
+    input.itemBradesco,
+    existing?.itemBradesco
+  );
   const nextMercadoPago = resolveBankItem(
+    'Mercado Pago',
     input.itemMercadoPago,
     existing?.itemMercadoPago
   );
-  const nextNubank = resolveBankItem(input.itemNubank, existing?.itemNubank);
+  const nextNubank = resolveBankItem('Nubank', input.itemNubank, existing?.itemNubank);
 
   const { error } = await supabase.from('user_pluggy_credentials').upsert(
     {

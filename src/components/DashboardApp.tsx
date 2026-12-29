@@ -198,6 +198,17 @@ export function DashboardApp({
     }
   }, [data, selectedVaultId]);
 
+  // Auto-sync a cada 4h caso a aba fique aberta (alinhado ao limite seguro de 6x/dia do Open Finance)
+  useEffect(() => {
+    if (!pluggyStatus.configured) return;
+    const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
+    const timer = window.setInterval(() => {
+      void refreshDashboard(true);
+    }, FOUR_HOURS_MS);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pluggyStatus.configured]);
+
   async function refreshDashboard(forcePluggyRefresh: boolean) {
     setIsSyncing(true);
     setError(null);
@@ -626,8 +637,8 @@ export function DashboardApp({
                 {formatSyncTimestamp(data.syncedAt)}
                 <InfoTooltip
                   align="right"
-                  title="Sincronização Open Finance"
-                  text="Os dados vêm automaticamente dos seus bancos conectados na Pluggy. Clique no botão 'Sincronizado' acima sempre que quiser puxar compras ou saldos mais recentes."
+                  title="Sincronização Open Finance (a cada 4h)"
+                  text="O app dispara automaticamente uma nova coleta nos seus bancos sempre que a última leitura tiver mais de 4 horas (até 6x/dia, para maximizar atualizações sem estourar a cota mensal de 240 consultas do Open Finance)."
                 />
               </span>
             )}
@@ -2329,6 +2340,7 @@ export function DashboardApp({
                 {/* Credenciais da Pluggy por usuário (armazenadas criptografadas no Supabase) */}
                 <form
                   onSubmit={handleSavePluggyCredentials}
+                  autoComplete="off"
                   className="rounded-[10px] border border-[#D8CECA] bg-[#FAF5EE] p-6 space-y-4"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2374,10 +2386,13 @@ export function DashboardApp({
                       </label>
                       <input
                         type="text"
+                        name="pluggy_client_id"
+                        autoComplete="off"
+                        data-lpignore="true"
                         placeholder={
                           pluggyStatus.clientIdMasked
                             ? 'Deixe em branco para manter'
-                            : 'Cole seu Client ID'
+                            : 'Ex.: 12345678-1234-1234-1234-123456789abc'
                         }
                         value={pluggyClientId}
                         onChange={(e) => setPluggyClientId(e.target.value)}
@@ -2396,6 +2411,9 @@ export function DashboardApp({
                       </label>
                       <input
                         type="password"
+                        name="pluggy_client_secret"
+                        autoComplete="new-password"
+                        data-lpignore="true"
                         placeholder={
                           pluggyStatus.hasClientSecret
                             ? '•••••••••••• (deixe em branco para manter)'
@@ -2608,11 +2626,11 @@ export function DashboardApp({
 
               <div className="rounded-lg border border-[#E6DDD4] bg-[#FDF9F3] p-4">
                 <div className="font-semibold text-[#710002] mb-1">
-                  🔄 Atualização dos Bancos
+                  🔄 Atualização dos Bancos (a cada 4h)
                 </div>
                 <p className="text-[#5C4E48]">
-                  Seus bancos atualizam automaticamente uma vez por dia via Open Finance. Sempre que quiser puxar dados novos na hora, basta clicar no botão{' '}
-                  <strong>Sincronizado</strong> no canto superior direito.
+                  O app solicita automaticamente uma nova coleta aos seus bancos a cada <strong>4 horas</strong> (até 6x/dia, respeitando a cota mensal do Open Finance). Clique em{' '}
+                  <strong>Sincronizado</strong> no canto superior direito sempre que quiser verificar se já há dados novos.
                 </p>
               </div>
             </div>
