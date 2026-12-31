@@ -4,10 +4,14 @@ import { fetchCdiRate } from '@/lib/bcb-cdi';
 import {
   getCachedRawSync,
   getProfileSettings,
+  getUserDollarPreferences,
   getUserPluggyCredentials,
   getUserPluggyCredentialsStatus,
+  listUserCommitments,
+  listUserDollarPurchases,
   saveCachedRawSync,
 } from '@/lib/db';
+import { fetchDollarQuotePayload } from '@/lib/dollar';
 import { buildDashboardPayload } from '@/lib/finance-engine';
 import { fetchPluggySnapshot, type RawPluggySnapshot } from '@/lib/pluggy';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
@@ -15,6 +19,9 @@ import { getAuthenticatedContext } from '@/lib/supabase/server';
 import type {
   CdiRateInfo,
   DashboardPayload,
+  DollarPurchaseEntry,
+  DollarQuotePayload,
+  DollarUserPreferences,
   PluggyCredentialsStatus,
 } from '@/types/finance';
 
@@ -56,16 +63,35 @@ export default async function HomePage() {
       nubank: null,
     },
   };
+  let initialDollarQuote: DollarQuotePayload | null = null;
+  let initialDollarPreferences: DollarUserPreferences | null = null;
+  let initialDollarPurchases: DollarPurchaseEntry[] = [];
 
   try {
-    const [settings, credentials, status, cached] = await Promise.all([
+    const [
+      settings,
+      credentials,
+      status,
+      cached,
+      commitments,
+      dollarQuote,
+      dollarPrefs,
+      dollarPurchases,
+    ] = await Promise.all([
       getProfileSettings(supabase, user.id, fallbackName),
       getUserPluggyCredentials(supabase, user.id),
       getUserPluggyCredentialsStatus(supabase, user.id),
       getCachedRawSync<CachedBundle>(supabase, user.id),
+      listUserCommitments(supabase, user.id),
+      fetchDollarQuotePayload('1M').catch(() => null),
+      getUserDollarPreferences(supabase, user.id).catch(() => null),
+      listUserDollarPurchases(supabase, user.id).catch(() => []),
     ]);
 
     pluggyStatus = status;
+    initialDollarQuote = dollarQuote;
+    initialDollarPreferences = dollarPrefs;
+    initialDollarPurchases = dollarPurchases;
 
     if (!credentials) {
       const cdi = await fetchCdiRate();
@@ -73,6 +99,7 @@ export default async function HomePage() {
         snapshot: { banks: [] },
         cdi,
         settings,
+        commitments,
         syncedAt: new Date().toISOString(),
         fromCache: false,
       });
@@ -84,6 +111,7 @@ export default async function HomePage() {
         snapshot: cached.payload.snapshot,
         cdi: cached.payload.cdi,
         settings,
+        commitments,
         syncedAt: cached.syncedAt,
         fromCache: true,
       });
@@ -101,6 +129,7 @@ export default async function HomePage() {
         snapshot,
         cdi,
         settings,
+        commitments,
         syncedAt,
         fromCache: false,
       });
@@ -109,7 +138,7 @@ export default async function HomePage() {
     initialError =
       err instanceof Error
         ? err.message
-        : 'Não foi possível carregar os dados iniciais da Pluggy.';
+        : 'Não foi possível carregar os dados iniciais.';
   }
 
   return (
@@ -121,6 +150,9 @@ export default async function HomePage() {
         email: user.email ?? '',
       }}
       initialPluggyStatus={pluggyStatus}
+      initialDollarQuote={initialDollarQuote}
+      initialDollarPreferences={initialDollarPreferences}
+      initialDollarPurchases={initialDollarPurchases}
     />
   );
 }

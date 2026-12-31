@@ -112,6 +112,9 @@ export async function POST(req: NextRequest) {
     if (Array.isArray(body.vaults)) {
       sanitized.vaults = body.vaults.map((v, idx) => sanitizeVault(v, idx));
     }
+    if (typeof body.onboardingCompleted === 'boolean') {
+      sanitized.onboardingCompleted = body.onboardingCompleted;
+    }
 
     const fallbackName = deriveFallbackName(
       auth.user.email,

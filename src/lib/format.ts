@@ -16,6 +16,30 @@ export function formatBRLRounded(value: number): string {
   });
 }
 
+export function formatUSD(value: number): string {
+  return value.toLocaleString('pt-BR', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+export function formatFX(value: number, decimals = 4): string {
+  return `R$ ${value.toLocaleString('pt-BR', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
+}
+
+export function formatPct(value: number, decimals = 2, showPlus = false): string {
+  const prefix = showPlus && value > 0 ? '+' : '';
+  return `${prefix}${value.toLocaleString('pt-BR', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}%`;
+}
+
 export function formatDateBR(isoDate: string | null | undefined): string {
   if (!isoDate) return '—';
   const clean = isoDate.slice(0, 10);

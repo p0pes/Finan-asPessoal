@@ -6,6 +6,7 @@ import type {
   CdiRateInfo,
   CofrinhoMovement,
   CofrinhoProjectionPoint,
+  CommitmentMonthSummary,
   ComputedCofrinhoVault,
   CreditCardSummary,
   DashboardPayload,
@@ -13,6 +14,9 @@ import type {
   FutureInvoiceMonth,
   InstallmentChainSummary,
   InvestmentItem,
+  MonthlyCashflowXray,
+  MonthlyCommitmentOccurrence,
+  PlannedCommitment,
   TransactionItem,
 } from '@/types/finance';
 import type { RawPluggyBill, RawPluggySnapshot, RawPluggyTransaction } from '@/lib/pluggy';
@@ -98,15 +102,153 @@ function chainGroupingKey(
   return `${bank}|${cleanName.slice(0, 16)}|${totalInst}|${purchKey}`;
 }
 
+function expandCommitmentForMonth(
+  item: PlannedCommitment,
+  monthKey: string
+): MonthlyCommitmentOccurrence | null {
+  if (!item.active) return null;
+
+  const isPaid = item.paidMonths.includes(monthKey);
+
+  if (item.kind === 'once') {
+    if (item.startMonth !== monthKey) return null;
+    return {
+      occurrenceId: `${item.id}:${monthKey}`,
+      commitmentId: item.id,
+      monthKey,
+      title: item.title,
+      direction: item.direction,
+      category: item.category,
+      kind: item.kind,
+      amount: round2(item.amount),
+      dueDay: item.dueDay,
+      counterparty: item.counterparty,
+      notes: item.notes,
+      isPaid,
+    };
+  }
+
+  if (item.kind === 'installment') {
+    const totalInst = Math.max(1, item.totalInstallments ?? 1);
+    const offset = monthDiff(item.startMonth, monthKey);
+    if (offset < 0 || offset >= totalInst) return null;
+    const instNum = offset + 1;
+    return {
+      occurrenceId: `${item.id}:${monthKey}`,
+      commitmentId: item.id,
+      monthKey,
+      title: item.title,
+      direction: item.direction,
+      category: item.category,
+      kind: item.kind,
+      amount: round2(item.amount),
+      dueDay: item.dueDay,
+      installmentNumber: instNum,
+      totalInstallments: totalInst,
+      installmentLabel: `${instNum}/${totalInst}`,
+      totalCommitmentAmount: round2(item.amount * totalInst),
+      counterparty: item.counterparty,
+      notes: item.notes,
+      isPaid,
+    };
+  }
+
+  // recurring
+  if (monthKey < item.startMonth) return null;
+  if (item.endMonth && monthKey > item.endMonth) return null;
+
+  return {
+    occurrenceId: `${item.id}:${monthKey}`,
+    commitmentId: item.id,
+    monthKey,
+    title: item.title,
+    direction: item.direction,
+    category: item.category,
+    kind: item.kind,
+    amount: round2(item.amount),
+    dueDay: item.dueDay,
+    counterparty: item.counterparty,
+    notes: item.notes,
+    isPaid,
+  };
+}
+
+function buildCommitmentMonthSummary(
+  monthKey: string,
+  baseYear: number,
+  commitments: PlannedCommitment[]
+): CommitmentMonthSummary {
+  const occurrences: MonthlyCommitmentOccurrence[] = [];
+
+  for (const item of commitments) {
+    const occ = expandCommitmentForMonth(item, monthKey);
+    if (occ) {
+      occurrences.push(occ);
+    }
+  }
+
+  // Ordena: pendentes primeiro, depois por dia de vencimento, depois maior valor
+  occurrences.sort((a, b) => {
+    if (a.isPaid !== b.isPaid) return a.isPaid ? 1 : -1;
+    const dayA = a.dueDay ?? 99;
+    const dayB = b.dueDay ?? 99;
+    if (dayA !== dayB) return dayA - dayB;
+    return b.amount - a.amount;
+  });
+
+  let expensesTotal = 0;
+  let expensesPending = 0;
+  let expensesPaid = 0;
+  let incomesTotal = 0;
+  let incomesPending = 0;
+  let incomesReceived = 0;
+  let pendingCount = 0;
+
+  for (const occ of occurrences) {
+    if (occ.direction === 'expense') {
+      expensesTotal += occ.amount;
+      if (occ.isPaid) {
+        expensesPaid += occ.amount;
+      } else {
+        expensesPending += occ.amount;
+        pendingCount += 1;
+      }
+    } else {
+      incomesTotal += occ.amount;
+      if (occ.isPaid) {
+        incomesReceived += occ.amount;
+      } else {
+        incomesPending += occ.amount;
+      }
+    }
+  }
+
+  return {
+    monthKey,
+    monthLabel: formatShortMonth(monthKey, baseYear),
+    fullMonthLabel: formatFullMonth(monthKey),
+    expensesTotal: round2(expensesTotal),
+    expensesPending: round2(expensesPending),
+    expensesPaid: round2(expensesPaid),
+    incomesTotal: round2(incomesTotal),
+    incomesPending: round2(incomesPending),
+    incomesReceived: round2(incomesReceived),
+    pendingCount,
+    occurrences,
+  };
+}
+
 export function buildDashboardPayload(params: {
   snapshot: RawPluggySnapshot;
   cdi: CdiRateInfo;
   settings: AppProfileSettings;
+  commitments?: PlannedCommitment[];
   syncedAt: string;
   fromCache: boolean;
   now?: Date;
 }): DashboardPayload {
   const { snapshot, cdi, settings, syncedAt, fromCache } = params;
+  const commitments = params.commitments ?? [];
   const now = params.now ?? new Date();
   const todayIso = now.toISOString().slice(0, 10);
   const currentMonthKey = todayIso.slice(0, 7);
@@ -249,6 +391,23 @@ export function buildDashboardPayload(params: {
       hasConfirmedBillByBank: { bradesco: false, nubank: false, mercadopago: false },
     });
   }
+
+  // Horizon de compromissos: inclui mês calendário atual (caso startMonthKey seja mês seguinte) + 12 meses de faturas
+  const commitmentMonthKeys: string[] = [];
+  const earliestCommitmentMonth =
+    currentMonthKey < startMonthKey ? currentMonthKey : startMonthKey;
+  const latestCommitmentMonth = monthKeys[monthKeys.length - 1];
+  const totalCommitmentMonths = monthDiff(earliestCommitmentMonth, latestCommitmentMonth) + 1;
+  for (let i = 0; i < totalCommitmentMonths; i++) {
+    commitmentMonthKeys.push(addMonths(earliestCommitmentMonth, i));
+  }
+
+  const commitmentMonths: CommitmentMonthSummary[] = commitmentMonthKeys.map((mk) =>
+    buildCommitmentMonthSummary(mk, baseYear, commitments)
+  );
+  const commitmentByMonth = new Map<string, CommitmentMonthSummary>(
+    commitmentMonths.map((cm) => [cm.monthKey, cm])
+  );
 
   const activeInstallmentsMap = new Map<string, InstallmentChainSummary>();
 
@@ -491,7 +650,7 @@ export function buildDashboardPayload(params: {
             id: `residual-${card.id}-${firstOpenMonthKey}`,
             bank: bundle.bank,
             bankLabel: bundle.bankLabel,
-            description: `Fatura aberta no limite (${card.name})`,
+            description: `Compras recentes ainda não fechadas (${card.name})`,
             amount: residual,
             source: 'projected_app',
             date: `${firstOpenMonthKey}-01`,
@@ -515,6 +674,10 @@ export function buildDashboardPayload(params: {
     const nubank = sumFor('nubank');
     const mercadopago = sumFor('mercadopago');
     const total = round2(bradesco + nubank + mercadopago);
+    const cm = commitmentByMonth.get(mk);
+    const plannedExpenses = cm?.expensesTotal ?? 0;
+    const plannedExpensesPending = cm?.expensesPending ?? 0;
+    const combinedTotal = round2(total + plannedExpenses);
     const isLongHorizon = idx >= 3;
 
     return {
@@ -525,6 +688,9 @@ export function buildDashboardPayload(params: {
       nubank,
       mercadopago,
       total,
+      plannedExpenses,
+      plannedExpensesPending,
+      combinedTotal,
       bradescoProjected: bucket.hasProjectedByBank.bradesco || isLongHorizon,
       nubankProjected: bucket.hasProjectedByBank.nubank || isLongHorizon,
       mercadopagoProjected: bucket.hasProjectedByBank.mercadopago || isLongHorizon,
@@ -548,7 +714,7 @@ export function buildDashboardPayload(params: {
 
   const nextMonth = futureInvoices[0];
   const nextMonthInvoiceTotal = nextMonth ? nextMonth.total : 0;
-  const nextMonthLabel = nextMonth ? nextMonth.fullMonthLabel : '';
+  const nextMonthLabel = nextMonth ? nextMonth.fullMonthLabel : formatFullMonth(startMonthKey);
 
   let nextDueInDays: number | null = null;
   let nextDueBank: string | null = null;
@@ -757,6 +923,55 @@ export function buildDashboardPayload(params: {
     creditCards.reduce((s, c) => s + c.availableLimit, 0)
   );
 
+  // Compromissos & Raio-X do Mês de referência (ciclo principal de faturas)
+  const referenceMonthKey = startMonthKey;
+  const refCommitmentSummary =
+    commitmentByMonth.get(referenceMonthKey) ??
+    buildCommitmentMonthSummary(referenceMonthKey, baseYear, commitments);
+
+  const recurringMonthlyExpenses = round2(
+    commitments
+      .filter((c) => c.active && c.direction === 'expense' && c.kind === 'recurring')
+      .reduce((s, c) => s + c.amount, 0)
+  );
+
+  const next12MonthsExpensesTotal = round2(
+    monthKeys.reduce(
+      (s, mk) => s + (commitmentByMonth.get(mk)?.expensesTotal ?? 0),
+      0
+    )
+  );
+
+  const baseIncome = round2(settings.monthlyIncome);
+  const extraIncome = refCommitmentSummary.incomesTotal;
+  const totalInflow = round2(baseIncome + extraIncome);
+  const totalMonthlyCommittedRemaining = round2(
+    nextMonthInvoiceTotal +
+      refCommitmentSummary.expensesPending +
+      totalMonthlyContributionPlan
+  );
+  const projectedFreeCash = round2(
+    totalInflow -
+      nextMonthInvoiceTotal -
+      refCommitmentSummary.expensesTotal -
+      totalMonthlyContributionPlan
+  );
+
+  const monthlyXray: MonthlyCashflowXray = {
+    monthKey: referenceMonthKey,
+    fullMonthLabel: formatFullMonth(referenceMonthKey),
+    baseIncome,
+    extraIncome,
+    totalInflow,
+    cardInvoices: nextMonthInvoiceTotal,
+    plannedExpensesTotal: refCommitmentSummary.expensesTotal,
+    plannedExpensesPending: refCommitmentSummary.expensesPending,
+    plannedExpensesPaid: refCommitmentSummary.expensesPaid,
+    cofrinhosContributionPlan: totalMonthlyContributionPlan,
+    totalMonthlyCommittedRemaining,
+    projectedFreeCash,
+  };
+
   return {
     syncedAt,
     fromCache,
@@ -778,7 +993,22 @@ export function buildDashboardPayload(params: {
     profile: {
       userName: settings.userName,
       monthlyIncome: settings.monthlyIncome,
+      onboardingCompleted: Boolean(settings.onboardingCompleted),
     },
+    commitments: {
+      items: commitments,
+      months: commitmentMonths,
+      referenceMonthKey,
+      referenceMonthLabel: formatFullMonth(referenceMonthKey),
+      referenceExpensesTotal: refCommitmentSummary.expensesTotal,
+      referenceExpensesPending: refCommitmentSummary.expensesPending,
+      referenceExpensesPaid: refCommitmentSummary.expensesPaid,
+      referenceIncomesTotal: refCommitmentSummary.incomesTotal,
+      recurringMonthlyExpenses,
+      next12MonthsExpensesTotal,
+      pendingCountReferenceMonth: refCommitmentSummary.pendingCount,
+    },
+    monthlyXray,
     cofrinhos: {
       vaults: computedVaults,
       totalBalance: totalCofrinhosBalance,

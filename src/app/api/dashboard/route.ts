@@ -4,6 +4,7 @@ import {
   getCachedRawSync,
   getProfileSettings,
   getUserPluggyCredentials,
+  listUserCommitments,
   saveCachedRawSync,
 } from '@/lib/db';
 import { buildDashboardPayload } from '@/lib/finance-engine';
@@ -60,10 +61,11 @@ export async function GET(req: NextRequest) {
 
   try {
     const forceRefresh = req.nextUrl.searchParams.get('refresh') === '1';
-    const [settings, credentials, cached] = await Promise.all([
+    const [settings, credentials, cached, commitments] = await Promise.all([
       getProfileSettings(supabase, user.id, fallbackName),
       getUserPluggyCredentials(supabase, user.id),
       getCachedRawSync<CachedBundle>(supabase, user.id),
+      listUserCommitments(supabase, user.id),
     ]);
 
     if (!credentials) {
@@ -72,6 +74,7 @@ export async function GET(req: NextRequest) {
         snapshot: { banks: [] },
         cdi,
         settings,
+        commitments,
         syncedAt: new Date(nowMs).toISOString(),
         fromCache: false,
       });
@@ -89,7 +92,6 @@ export async function GET(req: NextRequest) {
 
     const cacheAgeMs = cached ? nowMs - new Date(cached.syncedAt).getTime() : Infinity;
 
-    // Cooldown curto (60s) para evitar cliques repetidos no botão "Sincronizado"
     if (forceRefresh && cached && cacheAgeMs < MANUAL_READ_COOLDOWN_MS) {
       const remainingMs = Math.max(0, MANUAL_READ_COOLDOWN_MS - cacheAgeMs);
       const remainingSec = Math.max(1, Math.ceil(remainingMs / 1000));
@@ -97,6 +99,7 @@ export async function GET(req: NextRequest) {
         snapshot: cached.payload.snapshot,
         cdi: cached.payload.cdi,
         settings,
+        commitments,
         syncedAt: cached.syncedAt,
         fromCache: true,
       });
@@ -120,6 +123,7 @@ export async function GET(req: NextRequest) {
         snapshot: cached.payload.snapshot,
         cdi: cached.payload.cdi,
         settings,
+        commitments,
         syncedAt: cached.syncedAt,
         fromCache: true,
       });
@@ -150,6 +154,7 @@ export async function GET(req: NextRequest) {
       snapshot,
       cdi,
       settings,
+      commitments,
       syncedAt,
       fromCache: false,
     });
@@ -166,15 +171,17 @@ export async function GET(req: NextRequest) {
       } satisfies SyncNotice,
     });
   } catch (err) {
-    const cached = await getCachedRawSync<CachedBundle>(supabase, user.id).catch(
-      () => null
-    );
+    const [cached, commitments] = await Promise.all([
+      getCachedRawSync<CachedBundle>(supabase, user.id).catch(() => null),
+      listUserCommitments(supabase, user.id).catch(() => []),
+    ]);
     if (cached) {
       const settings = await getProfileSettings(supabase, user.id, fallbackName);
       const payload = buildDashboardPayload({
         snapshot: cached.payload.snapshot,
         cdi: cached.payload.cdi,
         settings,
+        commitments,
         syncedAt: cached.syncedAt,
         fromCache: true,
       });
